@@ -17,6 +17,10 @@ export const auth = betterAuth({
   ],
   advanced: {
     cookiePrefix: 'gf_feed',
+    defaultCookieAttributes: {
+      sameSite: process.env.BETTER_AUTH_URL?.startsWith('https://') ? 'none' : 'lax',
+      secure: Boolean(process.env.BETTER_AUTH_URL?.startsWith('https://')),
+    },
   },
   emailAndPassword: {
     enabled: true,
