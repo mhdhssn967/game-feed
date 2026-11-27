@@ -1,37 +1,43 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Send, Trash2 } from 'lucide-react';
-import { db, auth, functions } from '../firebase';
-import { collection, query, orderBy, onSnapshot, deleteDoc, doc } from 'firebase/firestore';
-import { httpsCallable } from 'firebase/functions';
+import { authClient, apiFetch } from '../lib/authClient';
 import Swal from 'sweetalert2';
 import './CommentsOverlay.css';
 
-function CommentsOverlay({ gameId, isOpen, onClose }) {
+function CommentsOverlay({ gameId, isOpen, onClose, onCountChange }) {
+  const { data: session } = authClient.useSession();
+  const currentUser = session?.user || null;
+
   const [comments, setComments] = useState([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [nextOffset, setNextOffset] = useState(0);
   const [newComment, setNewComment] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const loadComments = useCallback(async (offset = 0, append = false) => {
+    if (!gameId) return;
+    try {
+      const data = await apiFetch(
+        `/api/games/${encodeURIComponent(gameId)}/comments?limit=30&offset=${offset}`,
+      );
+      const list = data.comments || [];
+      setComments((prev) => (append ? [...prev, ...list] : list));
+      setHasMore(Boolean(data.hasMore));
+      setNextOffset(Number(data.nextOffset || list.length));
+    } catch (err) {
+      console.error('Error loading comments:', err);
+    }
+  }, [gameId]);
+
   useEffect(() => {
     if (!gameId || !isOpen) return;
-
-    const commentsRef = collection(db, 'games', gameId, 'comments');
-    const q = query(commentsRef, orderBy('createdAt', 'desc'));
-    
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const fetchedComments = [];
-      snapshot.forEach(doc => {
-        fetchedComments.push({ id: doc.id, ...doc.data() });
-      });
-      setComments(fetchedComments);
-    });
-
-    return () => unsubscribe();
-  }, [gameId, isOpen]);
+    loadComments(0, false);
+  }, [gameId, isOpen, loadComments]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!auth.currentUser) {
+    if (!currentUser) {
       Swal.fire({
         title: 'Login Required',
         text: 'Please login to comment.',
@@ -45,16 +51,20 @@ function CommentsOverlay({ gameId, isOpen, onClose }) {
     if (!newComment.trim() || isSubmitting) return;
 
     setIsSubmitting(true);
-    let token = null;
     try {
-      token = await auth.currentUser.getIdToken(true);
-    } catch (e) {
-      console.warn("Could not refresh token:", e);
-    }
-
-    try {
-      const addComment = httpsCallable(functions, 'addComment');
-      await addComment({ gameId, text: newComment, token });
+      const res = await apiFetch(`/api/games/${encodeURIComponent(gameId)}/comments`, {
+        method: 'POST',
+        body: JSON.stringify({ text: newComment }),
+      });
+      if (res.comment) {
+        setComments((prev) => [res.comment, ...prev]);
+        setNextOffset((n) => n + 1);
+      } else {
+        await loadComments(0, false);
+      }
+      if (typeof res.commentsCount === 'number' && onCountChange) {
+        onCountChange(res.commentsCount);
+      }
       setNewComment('');
     } catch (error) {
       console.error("Error adding comment:", error);
@@ -72,7 +82,7 @@ function CommentsOverlay({ gameId, isOpen, onClose }) {
   };
 
   const handleDelete = async (commentId) => {
-    if (!auth.currentUser) return;
+    if (!currentUser) return;
     const result = await Swal.fire({
       title: 'Delete Comment?',
       text: "You won't be able to revert this!",
@@ -87,7 +97,14 @@ function CommentsOverlay({ gameId, isOpen, onClose }) {
     
     if (result.isConfirmed) {
       try {
-        await deleteDoc(doc(db, 'games', gameId, 'comments', commentId));
+        const res = await apiFetch(`/api/games/${encodeURIComponent(gameId)}/comments/${encodeURIComponent(commentId)}`, {
+          method: 'DELETE',
+        });
+        setComments((prev) => prev.filter((c) => c.id !== commentId));
+        setNextOffset((n) => Math.max(0, n - 1));
+        if (typeof res.commentsCount === 'number' && onCountChange) {
+          onCountChange(res.commentsCount);
+        }
       } catch (err) {
         console.error("Error deleting comment:", err);
         Swal.fire({
@@ -125,7 +142,7 @@ function CommentsOverlay({ gameId, isOpen, onClose }) {
               <div className="comment-content" style={{ flex: 1 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <h4 className="comment-user">{comment.userName || 'Anonymous'}</h4>
-                  {auth.currentUser && auth.currentUser.uid === comment.userId && (
+                  {currentUser && currentUser.id === comment.userId && (
                     <button 
                       className="comment-delete-btn" 
                       onClick={() => handleDelete(comment.id)}
@@ -140,6 +157,15 @@ function CommentsOverlay({ gameId, isOpen, onClose }) {
               </div>
             </div>
           ))
+        )}
+        {hasMore && (
+          <button
+            type="button"
+            onClick={() => loadComments(nextOffset, true)}
+            style={{ width: '100%', padding: '10px', marginTop: '8px', background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '10px', color: '#d4d4d8', cursor: 'pointer', fontSize: '13px' }}
+          >
+            Load more comments
+          </button>
         )}
       </div>
 

@@ -1,12 +1,12 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import GameCard from './GameCard';
-import { commonGames } from '../data/games';
-import { subscribeToFeedGames } from '../firebase';
+import { fetchFeedGames } from '../lib/authClient';
 import './GameFeed.css';
 
 // GameFeed only owns the game slots — no overlapping UI inside
 const GameFeed = React.forwardRef(function GameFeed({ onProfileClick, initialGameId, userData }, ref) {
-  const [games, setGames] = useState(commonGames);
+  const [games, setGames] = useState([]);
+  const [loading, setLoading] = useState(true);
 
   // History stack of indices in activeGames array for back-navigation support
   const [history, setHistory] = useState([0]);
@@ -18,22 +18,26 @@ const GameFeed = React.forwardRef(function GameFeed({ onProfileClick, initialGam
   const [animating, setAnimating] = useState(false);
   const timerRef = useRef(null);
 
-  // Subscribe to Firestore /games collection for real-time game updates
-  useEffect(() => {
-    const unsubscribe = subscribeToFeedGames((fetchedGames) => {
-      if (fetchedGames && fetchedGames.length > 0) {
-        setGames(fetchedGames);
-      }
-    });
-    return () => {
-      if (typeof unsubscribe === 'function') unsubscribe();
-    };
+  const refreshGames = useCallback(async () => {
+    try {
+      const fetchedGames = await fetchFeedGames();
+      setGames(fetchedGames || []);
+    } catch (err) {
+      console.warn('Failed to load games from API:', err);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  const activeGames = games.length > 0 ? games : commonGames;
+  // Fetch games from PostgreSQL via NestJS API
+  useEffect(() => {
+    refreshGames();
+  }, [refreshGames]);
+
+  const activeGames = games;
 
   useEffect(() => {
-    if (initialGameId && activeGames.length > 0 && activeGames !== commonGames && !initialGameSet) {
+    if (initialGameId && activeGames.length > 0 && !initialGameSet) {
       const idx = activeGames.findIndex(g => g.id === initialGameId);
       if (idx !== -1) {
         setHistory([idx]);
@@ -109,9 +113,21 @@ const GameFeed = React.forwardRef(function GameFeed({ onProfileClick, initialGam
     }, 420);
   }, [animating, historyPointer, currentGameIndex]);
 
-  const playSpecificGame = useCallback((gameId) => {
-    const idx = activeGames.findIndex(g => g.id === gameId);
-    if (idx !== -1 && idx !== currentGameIndex) {
+  const playSpecificGame = useCallback(async (gameId) => {
+    let list = activeGames;
+    let idx = list.findIndex(g => g.id === gameId);
+    if (idx === -1) {
+      try {
+        const fetched = await fetchFeedGames();
+        list = fetched || [];
+        setGames(list);
+        idx = list.findIndex(g => g.id === gameId);
+      } catch (err) {
+        console.warn('Failed to refresh games before playing:', err);
+      }
+    }
+    if (idx !== -1) {
+      if (idx === currentGameIndex && list === activeGames) return;
       setDirection('down');
       setPrevGameIndex(currentGameIndex);
       
@@ -135,15 +151,24 @@ const GameFeed = React.forwardRef(function GameFeed({ onProfileClick, initialGam
     goUp,
     goDown,
     playSpecificGame,
+    refreshGames,
     disableUp: historyPointer === 0,
-    disableDown: false,
-  }), [goUp, goDown, playSpecificGame, historyPointer]);
+    disableDown: activeGames.length <= 1,
+  }), [goUp, goDown, playSpecificGame, refreshGames, historyPointer, activeGames.length]);
 
   const outClass = direction === 'down' ? 'slide-out-up'    : 'slide-out-down';
   const inClass  = direction === 'down' ? 'slide-in-bottom' : 'slide-in-top';
 
   return (
     <div className="game-feed">
+      {!loading && activeGames.length === 0 && (
+        <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '32px', textAlign: 'center', color: '#a1a1aa', fontFamily: 'Inter, sans-serif' }}>
+          <h3 style={{ color: '#fff', fontSize: '20px', margin: '0 0 8px' }}>No games yet</h3>
+          <p style={{ margin: 0, fontSize: '14px', maxWidth: '280px', lineHeight: 1.5 }}>
+            Add the first game from your Profile → Developer Dashboard.
+          </p>
+        </div>
+      )}
       {animating && prevGameIndex !== null && activeGames[prevGameIndex] && (
         <div className={`feed-slot ${outClass}`} key={`out-${prevGameIndex}`}>
           <GameCard game={activeGames[prevGameIndex]} shouldLoad={false} onProfileClick={onProfileClick} userData={userData} />

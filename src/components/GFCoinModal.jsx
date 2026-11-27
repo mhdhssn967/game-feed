@@ -2,8 +2,7 @@ import React, { useState, useEffect } from 'react';
 import './GFCoinModal.css';
 import { X, Clock, UserPlus, Gift, Copy, CheckCircle } from 'lucide-react';
 import Swal from 'sweetalert2';
-import { db } from '../firebase';
-import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { apiFetch } from '../lib/authClient';
 
 export default function GFCoinModal({ onClose, currentUser, userData, playtimeSeconds = 0 }) {
   const [referralCode, setReferralCode] = useState(null);
@@ -17,19 +16,10 @@ export default function GFCoinModal({ onClose, currentUser, userData, playtimeSe
     }
     const fetchCode = async () => {
       try {
-        const userRef = doc(db, 'users', currentUser.uid);
-        const docSnap = await getDoc(userRef);
-        if (docSnap.exists() && docSnap.data().referralCode) {
-          const code = docSnap.data().referralCode;
-          setReferralCode(code);
-          try {
-            const refDoc = await getDoc(doc(db, 'referrals', code));
-            if (refDoc.exists()) {
-              setReferralUses(refDoc.data().uses || 0);
-            }
-          } catch (e) {
-            console.error('Failed to fetch referral uses', e);
-          }
+        const res = await apiFetch('/api/users/me/referral');
+        if (res.referralCode) {
+          setReferralCode(res.referralCode);
+          setReferralUses(res.uses || 0);
         }
       } catch (err) {
         console.error('Error fetching referral code:', err);
@@ -43,18 +33,9 @@ export default function GFCoinModal({ onClose, currentUser, userData, playtimeSe
     if (!currentUser) return;
     setIsLoading(true);
     try {
-      const code = 'GF-' + Math.random().toString(36).substring(2, 8).toUpperCase();
-      const userRef = doc(db, 'users', currentUser.uid);
-      const referralRef = doc(db, 'referrals', code);
-
-      await setDoc(userRef, { referralCode: code }, { merge: true });
-      await setDoc(referralRef, {
-        ownerId: currentUser.uid,
-        ownerName: currentUser.displayName || 'Anonymous',
-        uses: 0,
-        createdAt: serverTimestamp()
-      });
-      setReferralCode(code);
+      const res = await apiFetch('/api/users/me/referral', { method: 'POST' });
+      setReferralCode(res.referralCode);
+      setReferralUses(res.uses || 0);
     } catch (err) {
       console.error('Error generating code:', err);
       Swal.fire('Error', 'Could not generate code.', 'error');

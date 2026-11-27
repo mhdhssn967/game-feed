@@ -7,14 +7,12 @@ import DeveloperDashboard from './components/DeveloperDashboard';
 import Login from './components/Login';
 import GFCoinModal from './components/GFCoinModal';
 import PWAInstallModal from './components/PWAInstallModal';
-import { auth, db, functions, DEFAULT_AVATAR } from './firebase';
-import { httpsCallable } from 'firebase/functions';
-import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
-import { onAuthStateChanged } from 'firebase/auth';
+import { authClient, apiFetch, normalizeUser, DEFAULT_AVATAR } from './lib/authClient';
 import Swal from 'sweetalert2';
 import './App.css';
 
 function App() {
+  const { data: session, isPending: isSessionPending, refetch: refetchSession } = authClient.useSession();
   const [page, setPage] = useState('loading'); // 'loading' | 'feed' | 'brandZone' | 'profile' | 'login'
   const [navState, setNavState] = useState({ disableUp: true, disableDown: false });
   const [selectedUser, setSelectedUser] = useState(null);
@@ -29,39 +27,21 @@ function App() {
   const initialGameId = new URLSearchParams(window.location.search).get('game');
 
   useEffect(() => {
-    let userSub;
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      setCurrentUser(user);
-      if (user) {
-        const userRef = doc(db, 'users', user.uid);
-        
-        userSub = onSnapshot(userRef, (docSnap) => {
-          if (docSnap.exists()) {
-            setUserData(docSnap.data());
-            if (docSnap.data().isDeveloper) {
-              setIsDeveloper(true);
-            } else {
-              setIsDeveloper(false);
-            }
-          } else {
-            setUserData({});
-            setIsDeveloper(false);
-          }
-        });
-        
-        setPage((p) => (p === 'login' || p === 'loading' ? 'feed' : p));
-      } else {
-        if (userSub) userSub();
-        setUserData(null);
-        setIsDeveloper(false);
-        setPage('login');
-      }
-    });
-    return () => {
-      unsub();
-      if (userSub) userSub();
-    };
-  }, []);
+    if (isSessionPending) return;
+
+    if (session?.user) {
+      const normalized = normalizeUser(session.user);
+      setCurrentUser(normalized);
+      setUserData(normalized);
+      setIsDeveloper(Boolean(normalized.isDeveloper));
+      setPage((p) => (p === 'login' || p === 'loading' ? 'feed' : p));
+    } else {
+      setCurrentUser(null);
+      setUserData(null);
+      setIsDeveloper(false);
+      setPage('login');
+    }
+  }, [session, isSessionPending]);
 
   useEffect(() => {
     if (userData && !userData.onboardingClaimed && !window.onboardingShown) {
@@ -84,14 +64,14 @@ function App() {
         if (result.isConfirmed) {
           try {
             Swal.fire({ title: 'Claiming...', background: '#1c1c24', color: '#fff', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
-            const processReferral = httpsCallable(functions, 'processReferralCode');
-            const response = await processReferral({});
+            const claimRes = await apiFetch('/api/users/claim-onboarding', { method: 'POST' });
+            await refetchSession();
             await Swal.fire({
               title: 'Gift Claimed! 🎉',
               html: `
                 <div style="padding: 10px 0;">
-                  <h2 style="font-size: 32px; font-weight: bold; color: #a78bfa; margin: 0 0 10px;">${response.data.validReferral ? '75' : '50'} GF Coins</h2>
-                  <p style="font-size: 16px; color: #d4d4d8;">${response.data.validReferral ? 'You got 50 Coins + 25 Bonus from your referral code!' : 'You got 50 Coins to kickstart your journey!'}</p>
+                  <h2 style="font-size: 32px; font-weight: bold; color: #a78bfa; margin: 0 0 10px;">${claimRes.validReferral ? '75' : '50'} GF Coins</h2>
+                  <p style="font-size: 16px; color: #d4d4d8;">${claimRes.validReferral ? 'You got 50 Coins + 25 Bonus from your referral code!' : 'You got 50 Coins to kickstart your journey!'}</p>
                 </div>
               `,
               imageUrl: '/gfcoin.webp',
@@ -177,8 +157,9 @@ function App() {
         
         if (playtimeSecondsRef.current >= 300) {
           playtimeSecondsRef.current = 0;
-          const awardPlaytimeCoin = httpsCallable(functions, 'awardPlaytimeCoin');
-          awardPlaytimeCoin().catch((err) => console.error("Failed to award playtime coin:", err));
+          apiFetch('/api/users/award-playtime', { method: 'POST' })
+            .then(() => refetchSession())
+            .catch((err) => console.error("Failed to award playtime coin:", err));
         }
         
         localStorage.setItem('gf_playtime_seconds', playtimeSecondsRef.current.toString());
@@ -318,8 +299,11 @@ function App() {
           isDeveloper={isDeveloper}
           onOpenDevDashboard={() => setPage('developerDashboard')}
           onBecomeDeveloper={async () => {
-            const userRef = doc(db, 'users', currentUser.uid);
-            await setDoc(userRef, { isDeveloper: true }, { merge: true });
+            await apiFetch('/api/users/me', {
+              method: 'PATCH',
+              body: JSON.stringify({ isDeveloper: true }),
+            });
+            await refetchSession();
             setIsDeveloper(true);
             setPage('developerDashboard');
           }}
@@ -330,9 +314,12 @@ function App() {
 
       {page === 'developerDashboard' && currentUser && (
         <DeveloperDashboard 
-          user={{ id: currentUser.uid, name: currentUser.displayName || 'Dev' }} 
+          user={{ id: currentUser.uid, name: currentUser.displayName || 'Dev', logo: currentUser.photoURL }} 
           isCurrentUser={true}
-          onClose={() => setPage('feed')}
+          onClose={() => {
+            setPage('feed');
+            feedRef.current?.refreshGames();
+          }}
           onPlayGameInFeed={handlePlayGameInFeed}
         />
       )}

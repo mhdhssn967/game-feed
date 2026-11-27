@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { subscribeToFeedGames, auth, storage, db, DEFAULT_AVATAR } from '../firebase';
-import { updateProfile } from 'firebase/auth';
-import { doc, updateDoc, onSnapshot, setDoc, getDoc, arrayUnion, arrayRemove, addDoc, collection, serverTimestamp, deleteDoc } from 'firebase/firestore';
+import { authClient, apiFetch, fetchFeedGames, DEFAULT_AVATAR } from '../lib/authClient';
 import Swal from 'sweetalert2';
 import './UserProfile.css';
 
 function UserProfile({ user, isCurrentUser, isDeveloper, onOpenDevDashboard, onBecomeDeveloper, onClose, onPlayGameInFeed }) {
+  const { data: session, refetch: refetchSession } = authClient.useSession();
+  const currentUser = session?.user || null;
+
   const [games, setGames] = useState([]);
   const [isSelectingAvatar, setIsSelectingAvatar] = useState(false);
   const [avatars, setAvatars] = useState([]);
@@ -17,14 +18,15 @@ function UserProfile({ user, isCurrentUser, isDeveloper, onOpenDevDashboard, onB
   const [savedGameIds, setSavedGameIds] = useState([]);
 
   useEffect(() => {
-    const unsubscribe = subscribeToFeedGames((fetchedGames) => {
-      if (fetchedGames) {
-        setAllGames(fetchedGames);
-      }
-    });
-    return () => {
-      if (typeof unsubscribe === 'function') unsubscribe();
-    };
+    let active = true;
+    fetchFeedGames()
+      .then((fetchedGames) => {
+        if (active && fetchedGames) {
+          setAllGames(fetchedGames);
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
@@ -57,19 +59,14 @@ function UserProfile({ user, isCurrentUser, isDeveloper, onOpenDevDashboard, onB
 
   const handleAvatarSelect = async (url) => {
     try {
-      if (auth.currentUser) {
-        await updateProfile(auth.currentUser, { photoURL: url });
+      if (currentUser) {
+        await apiFetch('/api/users/me', {
+          method: 'PATCH',
+          body: JSON.stringify({ image: url }),
+        });
+        await refetchSession();
         setLocalUser(prev => ({ ...prev, logo: url }));
         setIsSelectingAvatar(false);
-
-        // Also save to Firestore so GameCard can read it
-        const userRef = doc(db, 'users', auth.currentUser.uid);
-        const userSnap = await getDoc(userRef);
-        if (userSnap.exists()) {
-          await updateDoc(userRef, { logo: url });
-        } else {
-          await setDoc(userRef, { followers: [], following: [], logo: url, bio: "Game dev crafting fun web experiences! 🎮" });
-        }
       }
     } catch (err) {
       console.error('Failed to update avatar', err);
@@ -82,55 +79,42 @@ function UserProfile({ user, isCurrentUser, isDeveloper, onOpenDevDashboard, onB
 
   useEffect(() => {
     if (!user || !user.id) return;
-    const userDocRef = doc(db, 'users', user.id);
-    
-    const unsubscribeStats = onSnapshot(userDocRef, (docSnap) => {
-      if (docSnap.exists()) {
-        const data = docSnap.data();
+    let active = true;
+
+    apiFetch(`/api/users/${encodeURIComponent(user.id)}`)
+      .then(({ profile }) => {
+        if (!active || !profile) return;
         setStats({
-          followers: data.followers ? data.followers.length : 0,
-          following: data.following ? data.following.length : 0
+          followers: profile.followersCount || 0,
+          following: profile.followingCount || 0,
         });
-        if (data.bio && !isEditingBio) {
-          setBio(data.bio);
+        if (profile.bio && !isEditingBio) {
+          setBio(profile.bio);
         }
-        if (auth.currentUser && data.followers && data.followers.includes(auth.currentUser.uid)) {
-          setIsFollowing(true);
-        } else {
-          setIsFollowing(false);
+        if (profile.logo) {
+          setLocalUser(prev => ({ ...prev, logo: profile.logo }));
         }
-        if (data.savedGames) {
-          setSavedGameIds(data.savedGames);
-        }
-      } else {
-        setStats({ followers: 0, following: 0 });
-      }
-    });
-    
-    return () => unsubscribeStats();
-  }, [user, isEditingBio]);
+        setIsFollowing(Boolean(profile.isFollowing));
+        setSavedGameIds(profile.savedGameIds || []);
+      })
+      .catch((err) => {
+        console.error('Failed to fetch user profile', err);
+      });
+
+    return () => { active = false; };
+  }, [user?.id, isEditingBio]);
 
   const toggleFollow = async () => {
-    if (!auth.currentUser) return;
-    const currentUserId = auth.currentUser.uid;
-    const targetUserId = user.id;
-
+    if (!currentUser || !user?.id) return;
     try {
-      const targetUserRef = doc(db, 'users', targetUserId);
-      const currentUserRef = doc(db, 'users', currentUserId);
-
-      const targetDoc = await getDoc(targetUserRef);
-      if (!targetDoc.exists()) await setDoc(targetUserRef, { followers: [], following: [], bio: "Game dev crafting fun web experiences! 🎮" });
-      const currentDoc = await getDoc(currentUserRef);
-      if (!currentDoc.exists()) await setDoc(currentUserRef, { followers: [], following: [], bio: "Game dev crafting fun web experiences! 🎮" });
-
-      if (isFollowing) {
-        await updateDoc(targetUserRef, { followers: arrayRemove(currentUserId) });
-        await updateDoc(currentUserRef, { following: arrayRemove(targetUserId) });
-      } else {
-        await updateDoc(targetUserRef, { followers: arrayUnion(currentUserId) });
-        await updateDoc(currentUserRef, { following: arrayUnion(targetUserId) });
-      }
+      const res = await apiFetch(`/api/users/${encodeURIComponent(user.id)}/follow`, {
+        method: 'POST',
+      });
+      setIsFollowing(Boolean(res.isFollowing));
+      setStats((prev) => ({
+        ...prev,
+        followers: Number(res.followersCount ?? prev.followers),
+      }));
     } catch (err) {
       console.error("Follow error", err);
     }
@@ -138,15 +122,13 @@ function UserProfile({ user, isCurrentUser, isDeveloper, onOpenDevDashboard, onB
 
   const saveBio = async (newBio) => {
     setIsEditingBio(false);
-    if (!isCurrentUser || !auth.currentUser) return;
+    if (!isCurrentUser || !currentUser) return;
     try {
-      const userRef = doc(db, 'users', auth.currentUser.uid);
-      const docSnap = await getDoc(userRef);
-      if (!docSnap.exists()) {
-        await setDoc(userRef, { followers: [], following: [], bio: newBio });
-      } else {
-        await updateDoc(userRef, { bio: newBio });
-      }
+      await apiFetch('/api/users/me', {
+        method: 'PATCH',
+        body: JSON.stringify({ bio: newBio }),
+      });
+      await refetchSession();
     } catch (err) {
       console.error("Error saving bio", err);
     }
@@ -278,7 +260,15 @@ function UserProfile({ user, isCurrentUser, isDeveloper, onOpenDevDashboard, onB
 
         {isCurrentUser && (
           <div className="up-actions" style={{ gap: '10px' }}>
-            <button className="up-btn-primary" onClick={() => auth.signOut().then(onClose)}>Sign Out</button>
+            <button
+              className="up-btn-primary"
+              onClick={async () => {
+                await authClient.signOut();
+                onClose();
+              }}
+            >
+              Sign Out
+            </button>
             {isDeveloper && (
               <button className="up-btn-primary" style={{ background: '#2a224a' }} onClick={onOpenDevDashboard}>
                 Developer Dashboard

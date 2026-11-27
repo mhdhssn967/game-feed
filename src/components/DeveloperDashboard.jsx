@@ -1,7 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { subscribeToFeedGames, auth, storage, db, DEFAULT_AVATAR } from '../firebase';
-import { ref, getDownloadURL, uploadBytes } from 'firebase/storage';
-import { doc, updateDoc, collection, serverTimestamp, deleteDoc, addDoc } from 'firebase/firestore';
+import React, { useState, useEffect, useCallback } from 'react';
+import { apiFetch, fetchFeedGames, DEFAULT_AVATAR } from '../lib/authClient';
 import Swal from 'sweetalert2';
 import './DeveloperDashboard.css';
 
@@ -9,17 +7,21 @@ function DeveloperDashboard({ user, isCurrentUser, onClose, onPlayGameInFeed }) 
   const [games, setGames] = useState([]);
   const [localUser] = useState(user);
 
-  useEffect(() => {
-    const unsubscribe = subscribeToFeedGames((fetchedGames) => {
-      if (fetchedGames) {
-        const userGames = fetchedGames.filter(g => g.addedByUserId === user.id || g.addedByName === user.name);
-        setGames(userGames);
-      }
-    });
-    return () => {
-      if (typeof unsubscribe === 'function') unsubscribe();
-    };
+  const loadDeveloperGames = useCallback(async () => {
+    try {
+      const fetchedGames = await fetchFeedGames();
+      const userGames = fetchedGames.filter(
+        (g) => g.addedByUserId === user.id || g.addedByName === user.name,
+      );
+      setGames(userGames);
+    } catch (err) {
+      console.error('Failed to load developer games:', err);
+    }
   }, [user]);
+
+  useEffect(() => {
+    loadDeveloperGames();
+  }, [loadDeveloperGames]);
 
   const [editingGame, setEditingGame] = useState(null);
   const [editTitle, setEditTitle] = useState('');
@@ -58,10 +60,9 @@ function DeveloperDashboard({ user, isCurrentUser, onClose, onPlayGameInFeed }) 
       canvas.height = height;
       const ctx = canvas.getContext('2d');
       ctx.drawImage(img, 0, 0, width, height);
-      canvas.toBlob((blob) => {
-        setFile(blob);
-        setPreview(URL.createObjectURL(blob));
-      }, 'image/webp', 0.8);
+      const dataUrl = canvas.toDataURL('image/webp', 0.8);
+      setFile(dataUrl);
+      setPreview(dataUrl);
     };
     img.src = URL.createObjectURL(file);
   };
@@ -79,17 +80,15 @@ function DeveloperDashboard({ user, isCurrentUser, onClose, onPlayGameInFeed }) 
   const saveGameEdit = async () => {
     if (!editingGame) return;
     try {
-      let finalThumbnailUrl = editingGame.thumbnail;
-      if (editThumbnailFile) {
-        const thumbRef = ref(storage, `game_thumbnails/${editingGame.id}_${Date.now()}.webp`);
-        await uploadBytes(thumbRef, editThumbnailFile);
-        finalThumbnailUrl = await getDownloadURL(thumbRef);
-      }
-      const gameDocRef = doc(db, 'games', editingGame.id);
-      await updateDoc(gameDocRef, {
-        title: editTitle,
-        thumbnail: finalThumbnailUrl
+      const finalThumbnailUrl = editThumbnailFile || editingGame.thumbnail;
+      await apiFetch(`/api/games/${encodeURIComponent(editingGame.id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          title: editTitle,
+          thumbnail: finalThumbnailUrl,
+        }),
       });
+      await loadDeveloperGames();
       setEditingGame(null);
       Swal.fire({
         title: 'Success!',
@@ -129,7 +128,10 @@ function DeveloperDashboard({ user, isCurrentUser, onClose, onPlayGameInFeed }) 
     if (!result.isConfirmed) return;
 
     try {
-      await deleteDoc(doc(db, 'games', editingGame.id));
+      await apiFetch(`/api/games/${encodeURIComponent(editingGame.id)}`, {
+        method: 'DELETE',
+      });
+      await loadDeveloperGames();
       setEditingGame(null);
       Swal.fire({
         title: 'Deleted!',
@@ -171,21 +173,15 @@ function DeveloperDashboard({ user, isCurrentUser, onClose, onPlayGameInFeed }) 
       return;
     }
     try {
-      let finalThumbnailUrl = null;
-      if (newGameThumbnailFile) {
-        const thumbRef = ref(storage, `game_thumbnails/new_${Date.now()}.webp`);
-        await uploadBytes(thumbRef, newGameThumbnailFile);
-        finalThumbnailUrl = await getDownloadURL(thumbRef);
-      }
-      const gamesRef = collection(db, 'games');
-      await addDoc(gamesRef, {
-        title: newGameTitle,
-        link: newGameUrl,
-        thumbnail: finalThumbnailUrl,
-        addedByUserId: auth.currentUser.uid,
-        addedByName: auth.currentUser.displayName || 'Anonymous Player',
-        createdAt: serverTimestamp()
+      await apiFetch('/api/games', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: newGameTitle,
+          url: newGameUrl,
+          thumbnail: newGameThumbnailFile || null,
+        }),
       });
+      await loadDeveloperGames();
       setIsAddingGame(false);
       setNewGameTitle('');
       setNewGameUrl('');

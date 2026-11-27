@@ -80,12 +80,17 @@ export default function PWAInstallModal() {
           <span className="pwa-title-highlight">GameFaktory</span>
         </h2>
 
-        {/* Mascot Banner */}
+        {/* Feature Banner */}
         <div className="pwa-mascot-banner">
-          <img src="https://firebasestorage.googleapis.com/v0/b/gamefaktory-1b0b8.firebasestorage.app/o/profile_pictures%2F1f065674-1cf8-43f6-b2e1-6432e24702d0%20(12).webp?alt=media" alt="Mascot" className="pwa-mascot-img" />
+          <div className="pwa-banner-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect>
+              <line x1="12" y1="18" x2="12.01" y2="18"></line>
+            </svg>
+          </div>
           <div className="pwa-mascot-text">
-            <h3>Add to<br/>Home Screen</h3>
-            <p>Play faster and without distractions!</p>
+            <h3>Add to Home Screen</h3>
+            <p>Play faster, fullscreen, and without distractions.</p>
           </div>
         </div>
 

@@ -1,18 +1,19 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Heart, MessageCircle, Bookmark, Share2, Pause } from 'lucide-react';
-import { db, auth, functions, DEFAULT_AVATAR } from '../firebase';
-import { httpsCallable } from 'firebase/functions';
-import { doc, getDoc, updateDoc, arrayUnion, arrayRemove } from 'firebase/firestore';
+import { authClient, apiFetch, DEFAULT_AVATAR } from '../lib/authClient';
 import Swal from 'sweetalert2';
 import CommentsOverlay from './CommentsOverlay';
 import './GameCard.css';
 
 function GameCard({ game, url: fallbackUrl, shouldLoad, onProfileClick }) {
+  const { data: session } = authClient.useSession();
+  const currentUser = session?.user || null;
+
   const url = game?.link || game?.url || fallbackUrl;
   const developerName = game?.addedByName || game?.developer || 'Unknown User';
   const comments = game?.commentsCount || 0;
 
-  const [developerLogo, setDeveloperLogo] = useState(null);
+  const [developerLogo, setDeveloperLogo] = useState(game?.developerLogo || null);
   const [localLikesCount, setLocalLikesCount] = useState(game?.likesCount || 0);
   const [localCommentsCount, setLocalCommentsCount] = useState(game?.commentsCount || 0);
   const [isLiked, setIsLiked] = useState(false);
@@ -22,56 +23,88 @@ function GameCard({ game, url: fallbackUrl, shouldLoad, onProfileClick }) {
 
   const [isSaved, setIsSaved] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isFollowing, setIsFollowing] = useState(false);
+  const [isTogglingFollow, setIsTogglingFollow] = useState(false);
 
   useEffect(() => {
     setLocalLikesCount(game?.likesCount || 0);
     setLocalCommentsCount(game?.commentsCount || 0);
-  }, [game?.likesCount, game?.commentsCount]);
+    setDeveloperLogo(game?.developerLogo || null);
+  }, [game?.likesCount, game?.commentsCount, game?.developerLogo]);
 
   useEffect(() => {
     let isMounted = true;
-    if (auth.currentUser && game?.id) {
-       getDoc(doc(db, 'users', auth.currentUser.uid)).then(snap => {
-         if (isMounted && snap.exists()) {
-           const data = snap.data();
-           if (data.savedGames && data.savedGames.includes(game.id)) {
-             setIsSaved(true);
-           }
-         }
-       });
-       getDoc(doc(db, 'games', game.id, 'likes', auth.currentUser.uid)).then(snap => {
-         if (isMounted) setIsLiked(snap.exists());
-       });
+    if (currentUser && game?.id) {
+      const devQuery = game?.addedByUserId
+        ? `?developerId=${encodeURIComponent(game.addedByUserId)}`
+        : '';
+      apiFetch(`/api/games/${encodeURIComponent(game.id)}/state${devQuery}`)
+        .then((state) => {
+          if (isMounted) {
+            setIsLiked(Boolean(state.liked));
+            setIsSaved(Boolean(state.saved));
+            setIsFollowing(Boolean(state.isFollowing));
+          }
+        })
+        .catch(() => {});
+    } else {
+      setIsLiked(false);
+      setIsSaved(false);
+      setIsFollowing(false);
     }
     return () => { isMounted = false; };
-  }, [game?.id, auth.currentUser]);
+  }, [game?.id, game?.addedByUserId, currentUser?.id]);
+
+  const handleFollow = async (e) => {
+    e.stopPropagation();
+    if (!currentUser) {
+      Swal.fire({
+        title: 'Login Required',
+        text: 'Please login to follow creators.',
+        icon: 'info',
+        background: '#1c1c24',
+        color: '#fff',
+        confirmButtonColor: '#8b5cf6'
+      });
+      return;
+    }
+    if (!game?.addedByUserId || game.addedByUserId === currentUser.id || isTogglingFollow) return;
+
+    setIsTogglingFollow(true);
+    const prev = isFollowing;
+    setIsFollowing(!prev);
+    try {
+      const res = await apiFetch(`/api/users/${encodeURIComponent(game.addedByUserId)}/follow`, {
+        method: 'POST',
+      });
+      setIsFollowing(Boolean(res.isFollowing));
+    } catch (err) {
+      console.error('Error toggling follow:', err);
+      setIsFollowing(prev);
+    } finally {
+      setIsTogglingFollow(false);
+    }
+  };
 
   const handleLike = async () => {
-    if (!auth.currentUser) {
+    if (!currentUser) {
       alert("Please login to like games.");
       return;
     }
     if (isLiking) return;
 
-    let token = null;
-    try {
-      token = await auth.currentUser.getIdToken(true);
-    } catch (e) {
-      console.warn("Could not refresh token:", e);
-    }
-
     setIsLiking(true);
-    // Optimistic update
     const previousIsLiked = isLiked;
     const previousLikesCount = localLikesCount;
     setIsLiked(!isLiked);
     setLocalLikesCount(prev => isLiked ? Math.max(0, prev - 1) : prev + 1);
 
     try {
-      const toggleLike = httpsCallable(functions, 'toggleLike');
-      const result = await toggleLike({ gameId: game.id, token });
-      setIsLiked(result.data.liked);
-      setLocalLikesCount(result.data.likesCount);
+      const result = await apiFetch(`/api/games/${encodeURIComponent(game.id)}/like`, {
+        method: 'POST',
+      });
+      setIsLiked(Boolean(result.liked));
+      setLocalLikesCount(Number(result.likesCount || 0));
     } catch (error) {
       console.error("Error toggling like:", error);
       setIsLiked(previousIsLiked);
@@ -82,7 +115,7 @@ function GameCard({ game, url: fallbackUrl, shouldLoad, onProfileClick }) {
   };
 
   const handleSave = async () => {
-    if (!auth.currentUser) {
+    if (!currentUser) {
       Swal.fire({
         title: 'Login Required',
         text: 'Please login to save games.',
@@ -99,12 +132,10 @@ function GameCard({ game, url: fallbackUrl, shouldLoad, onProfileClick }) {
     setIsSaved(!isSaved);
 
     try {
-      const userRef = doc(db, 'users', auth.currentUser.uid);
-      if (prevSaved) {
-        await updateDoc(userRef, { savedGames: arrayRemove(game.id) });
-      } else {
-        await updateDoc(userRef, { savedGames: arrayUnion(game.id) });
-      }
+      const result = await apiFetch(`/api/games/${encodeURIComponent(game.id)}/save`, {
+        method: 'POST',
+      });
+      setIsSaved(Boolean(result.saved));
     } catch (e) {
       setIsSaved(prevSaved);
       console.error(e);
@@ -121,25 +152,11 @@ function GameCard({ game, url: fallbackUrl, shouldLoad, onProfileClick }) {
     }
   };
 
-
   useEffect(() => {
-    let isMounted = true;
-
-    // Fast fallback: if this game belongs to the currently logged in user, use their auth picture!
-    if (auth.currentUser && game?.addedByUserId === auth.currentUser.uid && auth.currentUser.photoURL) {
-      setDeveloperLogo(auth.currentUser.photoURL);
+    if (currentUser && game?.addedByUserId === currentUser.id && currentUser.image) {
+      setDeveloperLogo(currentUser.image);
     }
-
-    if (game?.addedByUserId) {
-      getDoc(doc(db, 'users', game.addedByUserId)).then(snap => {
-        if (isMounted && snap.exists() && snap.data().logo) {
-          setDeveloperLogo(snap.data().logo);
-        }
-      });
-    }
-
-    return () => { isMounted = false; };
-  }, [game]);
+  }, [game?.addedByUserId, currentUser?.id, currentUser?.image]);
 
 
 
@@ -190,7 +207,8 @@ function GameCard({ game, url: fallbackUrl, shouldLoad, onProfileClick }) {
           src={url}
           className={game?.isExclusive ? 'game-iframe exclusive-iframe' : 'game-iframe'}
           title={url}
-          allow="fullscreen; autoplay; gyroscope; accelerometer; encrypted-media"
+          sandbox="allow-scripts allow-same-origin allow-forms allow-pointer-lock"
+          allow="fullscreen 'none'; autoplay; gyroscope; accelerometer; encrypted-media"
           loading="lazy"
           style={game?.isExclusive && isPaused ? { display: 'none' } : {}}
         />
@@ -244,7 +262,16 @@ function GameCard({ game, url: fallbackUrl, shouldLoad, onProfileClick }) {
             </div>
             <span className="dev-name-small">{developerName}</span>
           </div>
-          <button className="follow-btn-small">Follow</button>
+          {game?.addedByUserId && (!currentUser || game.addedByUserId !== currentUser.id) && (
+            <button
+              className="follow-btn-small"
+              onClick={handleFollow}
+              disabled={isTogglingFollow}
+              style={isFollowing ? { background: 'rgba(255, 255, 255, 0.16)', borderColor: 'rgba(255, 255, 255, 0.3)' } : undefined}
+            >
+              {isFollowing ? 'Following' : 'Follow'}
+            </button>
+          )}
         </div>
       )}
 
@@ -275,7 +302,8 @@ function GameCard({ game, url: fallbackUrl, shouldLoad, onProfileClick }) {
       <CommentsOverlay 
         gameId={game?.id} 
         isOpen={showComments} 
-        onClose={() => setShowComments(false)} 
+        onClose={() => setShowComments(false)}
+        onCountChange={(count) => setLocalCommentsCount(count)}
       />
     </div>
   );
