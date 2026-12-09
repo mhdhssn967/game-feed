@@ -19,9 +19,30 @@ async function bootstrap() {
     ? process.env.FRONTEND_URL.split(',').map((s) => s.trim())
     : [];
 
+  const allowedOrigins = [
+    ...frontendOrigins,
+    'https://www.gamefaktory.com',
+    'https://gamefaktory.com',
+    'https://game-feed-mu.vercel.app',
+    'http://localhost:5173',
+  ];
+
   app.enableCors({
-    origin: [...frontendOrigins, 'http://localhost:5173'],
+    origin: (origin, callback) => {
+      if (
+        !origin ||
+        allowedOrigins.includes(origin) ||
+        /^https:\/\/([a-z0-9-]+\.)*gamefaktory\.com$/i.test(origin) ||
+        /^https:\/\/[a-z0-9-]+\.pages\.dev$/i.test(origin)
+      ) {
+        callback(null, true);
+      } else {
+        callback(new Error(`Origin ${origin} not allowed by CORS`));
+      }
+    },
     credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
   });
 
   const expressApp = app.getHttpAdapter().getInstance();

@@ -12,6 +12,11 @@ export const auth = betterAuth({
     ...(process.env.FRONTEND_URL
       ? process.env.FRONTEND_URL.split(',').map((s) => s.trim())
       : []),
+    'https://www.gamefaktory.com',
+    'https://gamefaktory.com',
+    'https://game-feed-mu.vercel.app',
+    'https://*.gamefaktory.com',
+    'https://*.pages.dev',
     'http://localhost:5173',
     'http://localhost:4000',
   ],
