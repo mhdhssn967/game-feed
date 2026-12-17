@@ -356,7 +356,7 @@ function App() {
         />
       )}
 
-      <PWAInstallModal />
+      {currentUser && page !== 'login' && page !== 'loading' && <PWAInstallModal />}
     </div>
   );
 }
