@@ -223,9 +223,15 @@ function App() {
           {/* Top Navbar */}
           <div className="top-navbar">
             <div className="navbar-left">
-              <div className="navbar-logo">
+              <a
+                href="https://info.gamefaktory.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="navbar-logo"
+                style={{ display: 'flex', alignItems: 'center', cursor: 'pointer' }}
+              >
                 <img src="/gflogo.png" alt="GameFaktory" height="24" style={{ filter: 'invert(1)' }} />
-              </div>
+              </a>
             </div>
 
             <div className="navbar-center" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
